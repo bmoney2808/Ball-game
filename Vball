@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+<title>Pocket Volleyball</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; background: #0f172a; /* slate-900 */
+    height: 100%; overflow: hidden; touch-action: none; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    color: #e5e7eb;
+  }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: linear-gradient(#1e293b, #0f172a); border-radius: 14px; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+  /* HUD */
+  .hud {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    top: 6px; display: flex; gap: 10px; align-items: center; font-weight: 700; letter-spacing: .5px;
+    background: rgba(15, 23, 42, .6); padding: 6px 12px; border-radius: 999px; backdrop-filter: blur(6px);
+  }
+  .pill { padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,.22); }
+  .btn {
+    position: fixed; right: 10px; bottom: 10px; padding: 10px 14px; border-radius: 10px;
+    background: rgba(148,163,184,.2); border: 1px solid rgba(148,163,184,.3); color: #e5e7eb;
+    user-select: none;
+  }
+  .overlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+    background: rgba(2, 6, 23, .7); padding: 20px;
+  }
+  .overlay.show { display: flex; }
+  .card {
+    max-width: 720px; background: #0b1220; padding: 18px 20px; border-radius: 14px; border: 1px solid rgba(148,163,184,.25);
+    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  .center-note {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%);
+    color: #94a3b8; font-size: 14px; text-align: center; pointer-events: none;
+  }
+  /* Virtual controls */
+  .joy {
+    position: fixed; left: 14px; bottom: 14px; width: 160px; height: 160px; border-radius: 50%;
+    background: rgba(148,163,184,.12); border: 1px solid rgba(148,163,184,.35); touch-action: none;
+  }
+  .knob {
+    position: absolute; left: 50%; top: 50%; width: 72px; height: 72px; transform: translate(-50%,-50%);
+    border-radius: 50%; background: rgba(203,213,225,.45); border: 1px solid rgba(148,163,184,.6);
+    box-shadow: inset 0 4px 10px rgba(0,0,0,.25);
+  }
+  .jump {
+    position: fixed; right: 18px; bottom: 18px; width: 140px; height: 140px; border-radius: 50%;
+    background: rgba(34,197,94,.15); border: 1px solid rgba(34,197,94,.45); touch-action: none;
+  }
+  .jump:after {
+    content: "JUMP / HIT"; position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #dcfce7;
+  }
+  .pause {
+    position: fixed; right: 10px; top: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(148,163,184,.2);
+    border: 1px solid rgba(148,163,184,.3); user-select: none; font-weight: 700;
+  }
+  @media (orientation: portrait) {
+    .rotate { display: flex; }
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+</div>
+
+<div class="hud" id="hud"><span class="pill">You: <span id="p1s">0</span></span><span>•</span><span class="pill">AI: <span id="p2s">0</span></span><span id="serve" class="pill">Serve: You</span></div>
+<div class="pause" id="pauseBtn">Pause</div>
+<div class="btn" id="resetBtn">Restart</div>
+
+<!-- Virtual controls -->
+<div class="joy" id="joy"><div class="knob" id="knob"></div></div>
+<div class="jump" id="jump"></div>
+
+<div class="overlay rotate"><div class="card">
+  <h2>Rotate to landscape</h2>
+  <p>Turn your phone horizontally to play.</p>
+</div></div>
+
+<div class="overlay" id="intro"><div class="card">
+  <h2 style="margin:8px 0">Pocket Volleyball</h2>
+  <p style="margin:0 0 10px 0">Left thumb = move (joystick). Right thumb = jump / hit. Keep the ball off your side to score. First to 5 wins.</p>
+  <button id="startBtn" style="font-weight:800; padding:10px 14px; border-radius:10px; background:#22c55e; color:#052e16; border:0;">Play</button>
+</div></div>
+
+<div class="center-note" id="toast" style="opacity:0; transition: opacity .25s;">Point!</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const hudP1 = document.getElementById("p1s");
+  const hudP2 = document.getElementById("p2s");
+  const hudServe = document.getElementById("serve");
+  const intro = document.getElementById("intro");
+  const startBtn = document.getElementById("startBtn");
+  const pauseBtn = document.getElementById("pauseBtn");
+  const resetBtn = document.getElementById("resetBtn");
+  const toast = document.getElementById("toast");
+
+  // Virtual controls elements
+  const joy = document.getElementById("joy");
+  const knob = document.getElementById("knob");
+  const jumpBtn = document.getElementById("jump");
+
+  // Fit canvas nicely inside the window
+  function fit() {
+    const W = window.innerWidth, H = window.innerHeight;
+    const target = 1280/720;
+    let w = W, h = W/target;
+    if (h > H) { h = H; w = H*target; }
+    canvas.style.width = w + "px";
+    canvas.style.height = h + "px";
+  }
+  fit(); addEventListener("resize", fit);
+
+  // Prevent scroll on touches
+  ["touchstart","touchmove","touchend","touchcancel"].forEach(ev => {
+    document.addEventListener(ev, e => { if (e.target === document.body) e.preventDefault(); }, { passive:false });
+  });
+
+  // World params
+  const G = 0.5;                 // gravity
+  const FLOOR_Y = 650;           // ground line (canvas space)
+  const NET_X = 640;             // center net
+  const NET_W = 12, NET_H = 320;
+
+  const court = { left: 40, right: 1240, top: 40, bottom: FLOOR_Y };
+
+  // Entities
+  function makePlayer(x, color) {
+    return {
+      x, y: FLOOR_Y, w: 40, h: 90,
+      vx: 0, vy: 0, speed: 5.4, jump: 13.5,
+      color, onGround: true, facing: 1, reach: 80,
+      hitCooldown: 0
+    };
+  }
+  const p1 = makePlayer(300, "#60a5fa");  // blue
+  const p2 = makePlayer(980, "#f87171");  // red (AI)
+  let ball = { x: NET_X-120, y: 200, vx: 6, vy: 0, r: 18, spin: 0 };
+  let scores = { p1:0, p2:0 };
+  let serving = "p1";
+  let paused = true;
+  let freezePointFrames = 0;
+
+  function resetRally(server = serving) {
+    p1.x = 300; p1.y = FLOOR_Y; p1.vx = p1.vy = 0; p1.onGround = true;
+    p2.x = 980; p2.y = FLOOR_Y; p2.vx = p2.vy = 0; p2.onGround = true;
+    ball.x = server === "p1" ? p1.x + 40 : p2.x - 40;
+    ball.y = 240; ball.vx = server === "p1" ? 6 : -6; ball.vy = -2; ball.spin = 0;
+  }
+
+  function showToast(txt) {
+    toast.textContent = txt; toast.style.opacity = 1;
+    setTimeout(() => toast.style.opacity = 0, 800);
+  }
+
+  // Controls state
+  const controls = {
+    leftTouchId: null,
+    rightTouchId: null,
+    joyCenter: { x: 0, y: 0 },
+    joyVec: { x: 0, y: 0 },
+    wantJump: false,
+    wantHit: false
+  };
+
+  // Joystick helpers
+  const JOY_RADIUS = 70;               // px knob travel inside base
+  const DEAD = 8;                      // dead zone px
+  function setKnob(dx, dy) {
+    const len = Math.hypot(dx, dy);
+    let kx = dx, ky = dy;
+    if (len > JOY_RADIUS) { kx *= JOY_RADIUS/len; ky *= JOY_RADIUS/len; }
+    knob.style.transform = `translate(${kx}px, ${ky}px) translate(-50%, -50%)`;
+  }
+
+  // Touch handling (multi-touch: left half = joystick, right half = jump/hit)
+  function handleStart(e) {
+    for (const t of e.changedTouches) {
+      if (t.clientX < window.innerWidth * 0.5 && controls.leftTouchId === null) {
+        controls.leftTouchId = t.identifier;
+        const rect = joy.getBoundingClientRect();
+        controls.joyCenter = { x: rect.left + rect.width/2, y: rect.top + rect.height/2 };
+        // position knob relative to current touch
+        const dx = t.clientX - controls.joyCenter.x;
+        const dy = t.clientY - controls.joyCenter.y;
+        controls.joyVec = { x: dx, y: dy };
+        setKnob(dx, dy);
+      } else if (controls.rightTouchId === null) {
+        controls.rightTouchId = t.identifier;
+        // Right touch: jump/hit
+        controls.wantJump = true;
+        controls.wantHit = true;
+        // animate button press
+        jumpBtn.style.transform = "scale(0.96)";
+      }
+    }
+  }
+  function handleMove(e) {
+    for (const t of e.changedTouches) {
+      if (t.identifier === controls.leftTouchId) {
+        const dx = t.clientX - controls.joyCenter.x;
+        const dy = t.clientY - controls.joyCenter.y;
+        controls.joyVec = { x: dx, y: dy };
+        setKnob(dx, dy);
+      }
+    }
+  }
+  function handleEnd(e) {
+    for (const t of e.changedTouches) {
+      if (t.identifier === controls.leftTouchId) {
+        controls.leftTouchId = null;
+        controls.joyVec = { x:0, y:0 };
+        setKnob(0,0);
+      } else if (t.identifier === controls.rightTouchId) {
+        controls.rightTouchId = null;
+        controls.wantJump = false;
+        controls.wantHit = false;
+        jumpBtn.style.transform = "scale(1)";
+      }
+    }
+  }
+  addEventListener("touchstart", handleStart, {passive:false});
+  addEventListener("touchmove", handleMove, {passive:false});
+  addEventListener("touchend", handleEnd, {passive:false});
+  addEventListener("touchcancel", handleEnd, {passive:false});
+
+  // Also support mouse (for desktop testing)
+  let mouseDownL = false, mouseDownR = false;
+  addEventListener("mousedown", e => {
+    if (e.clientX < innerWidth/2) { mouseDownL = true; }
+    else { mouseDownR = true; controls.wantJump = true; controls.wantHit = true; jumpBtn.style.transform = "scale(0.96)"; }
+  });
+  addEventListener("mouseup", e => { mouseDownL = false; mouseDownR = false; controls.wantJump = false; controls.wantHit = false; jumpBtn.style.transform = "scale(1)"; });
+  addEventListener("mousemove", e => {
+    if (mouseDownL) {
+      const rect = joy.getBoundingClientRect();
+      controls.joyCenter = { x: rect.left + rect.width/2, y: rect.top + rect.height/2 };
+      const dx = e.clientX - controls.joyCenter.x;
+      const dy = e.clientY - controls.joyCenter.y;
+      controls.joyVec = { x: dx, y: dy };
+      setKnob(dx, dy);
+    }
+  });
+
+  // Buttons
+  pauseBtn.onclick = () => { paused = !paused; pauseBtn.textContent = paused ? "Resume" : "Pause"; };
+  resetBtn.onclick = () => { scores.p1 = scores.p2 = 0; serving = "p1"; resetRally(); updateHUD(); paused = true; intro.classList.add("show"); };
+  startBtn.onclick = () => { paused = false; intro.classList.remove("show"); };
+
+  function updateHUD() {
+    hudP1.textContent = scores.p1;
+    hudP2.textContent = scores.p2;
+    hudServe.textContent = `Serve: ${serving === "p1" ? "You" : "AI"}`;
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function physics() {
+    // Player control from joystick
+    let vxInput = 0;
+    const mag = Math.hypot(controls.joyVec.x, controls.joyVec.y);
+    if (mag > DEAD) {
+      vxInput = clamp(controls.joyVec.x / JOY_RADIUS, -1, 1);
+    }
+    p1.vx = vxInput * p1.speed;
+    if (p1.vx !== 0) p1.facing = Math.sign(p1.vx);
+
+    // Jump
+    if (controls.wantJump && p1.onGround) {
+      p1.vy = -p1.jump;
+      p1.onGround = false;
+    }
+
+    // Apply gravity
+    [p1, p2].forEach(pl => { pl.vy += G; });
+
+    // Integrate
+    [p1, p2].forEach(pl => {
+      pl.x += pl.vx;
+      pl.y += pl.vy;
+
+      // Collide with ground
+      if (pl.y >= FLOOR_Y) {
+        pl.y = FLOOR_Y; pl.vy = 0; pl.onGround = true;
+      }
+      // Walls per side
+      if (pl === p1) {
+        if (pl.x < court.left + pl.w/2) pl.x = court.left + pl.w/2;
+        if (pl.x > NET_X - NET_W/2 - pl.w/2) pl.x = NET_X - NET_W/2 - pl.w/2;
+      } else {
+        if (pl.x > court.right - pl.w/2) pl.x = court.right - pl.w/2;
+        if (pl.x < NET_X + NET_W/2 + pl.w/2) pl.x = NET_X + NET_W/2 + pl.w/2;
+      }
+      if (pl.hitCooldown > 0) pl.hitCooldown--;
+    });
+
+    // AI: simple move to intercept on its side, occasional jumps
+    // Track ball only when on AI side or ball heading to it
+    const targetX = clamp(ball.x, NET_X + 30, court.right - 30);
+    const distX = targetX - p2.x;
+    p2.vx = clamp(distX * 0.08, -p2.speed*0.9, p2.speed*0.9);
+
+    // AI jump when ball descending near it
+    if (ball.x > NET_X + 40 && ball.vy > 1 && Math.abs(ball.x - p2.x) < 90 && p2.onGround) {
+      p2.vy = -p2.jump * 0.95; p2.onGround = false;
+    }
+
+    // Ball physics
+    ball.vy += G;
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+    // Walls
+    if (ball.x - ball.r < court.left) { ball.x = court.left + ball.r; ball.vx *= -0.9; }
+    if (ball.x + ball.r > court.right) { ball.x = court.right - ball.r; ball.vx *= -0.9; }
+    if (ball.y - ball.r < court.top) { ball.y = court.top + ball.r; ball.vy *= -0.9; }
+    // Ground (score if lands)
+    if (ball.y + ball.r >= FLOOR_Y + 1) {
+      // Determine side
+      const leftSide = ball.x < NET_X;
+      if (leftSide) { scores.p2++; serving = "p2"; showToast("AI Scores"); }
+      else { scores.p1++; serving = "p1"; showToast("You Score"); }
+      updateHUD();
+      freezePointFrames = 40;
+      resetRally(serving);
+      if (scores.p1 >= 5 || scores.p2 >= 5) {
+        paused = true;
+        intro.querySelector("h2").textContent = scores.p1 > scores.p2 ? "You Win!" : "AI Wins";
+        intro.querySelector("p").textContent = "Tap Play to rematch.";
+        intro.classList.add("show");
+        scores.p1 = scores.p2 = 0; serving = "p1"; updateHUD();
+      }
+    }
+
+    // Net collision (simple AABB vs circle)
+    const nx1 = NET_X - NET_W/2, nx2 = NET_X + NET_W/2, ny1 = FLOOR_Y - NET_H, ny2 = FLOOR_Y;
+    const closestX = clamp(ball.x, nx1, nx2);
+    const closestY = clamp(ball.y, ny1, ny2);
+    const dxn = ball.x - closestX, dyn = ball.y - closestY;
+    const dsq = dxn*dxn + dyn*dyn;
+    if (dsq < ball.r*ball.r) {
+      const d = Math.sqrt(dsq) || 0.001;
+      const nx = dxn/d, ny = dyn/d;
+      // push out
+      ball.x = closestX + nx * (ball.r + 0.5);
+      ball.y = closestY + ny * (ball.r + 0.5);
+      const vdotn = ball.vx*nx + ball.vy*ny;
+      ball.vx -= 1.8 * vdotn * nx;
+      ball.vy -= 1.8 * vdotn * ny;
+      ball.vx *= 0.9; ball.vy *= 0.9;
+    }
+
+    // Player hits (p1 via button, p2 via heuristic)
+    function tryHit(pl, doHit) {
+      if (!doHit || pl.hitCooldown > 0) return;
+      const dx = ball.x - pl.x, dy = ball.y - (pl.y - pl.h/2);
+      const dist = Math.hypot(dx, dy);
+      if (dist < pl.reach + ball.r) {
+        // Hit direction: from player to ball, plus upward bias
+        let hx = dx / (dist || 1);
+        let hy = dy / (dist || 1);
+        // Aim to opponent side
+        const aim = pl === p1 ? 1 : -1;
+        hx = clamp(hx + 0.35*aim, -1, 1);
+        hy = clamp(hy - 0.25, -1, 1);
+        const power = 16;
+        ball.vx = hx * power;
+        ball.vy = hy * power;
+        pl.hitCooldown = 20;
+      }
+    }
+
+    // P1: press = jump and hit (hit only once per press window)
+    tryHit(p1, controls.wantHit);
+
+    // AI deciding to "hit" when close and ball is reachable
+    const canAIHit = (Math.abs(ball.x - p2.x) < 90 && ball.y < p2.y - 10);
+    tryHit(p2, canAIHit && Math.abs(ball.vy) < 12);
+
+    // Passive collisions (body bounces ball a bit)
+    [p1, p2].forEach(pl => {
+      const cx = pl.x, cy = pl.y - pl.h/2; // chest-ish
+      const dx = ball.x - cx, dy = ball.y - cy;
+      const d = Math.hypot(dx, dy);
+      const minD = ball.r + 36;
+      if (d < minD) {
+        const nx = dx / (d || 1), ny = dy / (d || 1);
+        // separate
+        ball.x = cx + nx * (minD + 0.5);
+        ball.y = cy + ny * (minD + 0.5);
+        const vdotn = ball.vx*nx + ball.vy*ny;
+        ball.vx -= 1.4 * vdotn * nx;
+        ball.vy -= 1.4 * vdotn * ny;
+      }
+    });
+  }
+
+  function drawPlayer(pl) {
+    // body
+    ctx.fillStyle = pl.color;
+    ctx.beginPath();
+    ctx.roundRect(pl.x - pl.w/2, pl.y - pl.h, pl.w, pl.h, 10);
+    ctx.fill();
+    // head
+    ctx.beginPath();
+    ctx.arc(pl.x, pl.y - pl.h - 18, 18, 0, Math.PI*2);
+    ctx.fill();
+    // eyes (simple facing)
+    ctx.fillStyle = "rgba(15,23,42,.8)";
+    ctx.beginPath();
+    const ex = pl.facing * 5;
+    ctx.arc(pl.x - 6 + ex, pl.y - pl.h - 20, 3, 0, Math.PI*2);
+    ctx.arc(pl.x + 6 + ex, pl.y - pl.h - 20, 3, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function draw() {
+    // Court gradient background already on canvas via CSS; draw court elements
+    // Floor
+    ctx.fillStyle = "#0b1220";
+    ctx.fillRect(0, FLOOR_Y + 18, canvas.width, canvas.height - (FLOOR_Y + 18));
+    // Court line
+    ctx.fillStyle = "#16a34a";
+    ctx.fillRect(court.left, FLOOR_Y, court.right - court.left, 6);
+    // Midline
+    ctx.fillStyle = "rgba(148,163,184,.35)";
+    ctx.fillRect(NET_X - 1, FLOOR_Y - NET_H - 10, 2, NET_H + 16);
+    // Net
+    ctx.fillStyle = "#e5e7eb";
+    ctx.fillRect(NET_X - NET_W/2, FLOOR_Y - NET_H, NET_W, NET_H);
+
+    // Ball shadow
+    const shadowScale = clamp((ball.y - court.top) / (FLOOR_Y - court.top), 0, 1);
+    ctx.globalAlpha = 0.25 * shadowScale;
+    ctx.beginPath();
+    ctx.ellipse(ball.x + 12, FLOOR_Y + 12, 36, 8, 0, 0, Math.PI*2);
+    ctx.fillStyle = "#000"; ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Ball
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+    ctx.fillStyle = "#fde68a";
+    ctx.fill();
+    // Ball seams
+    ctx.strokeStyle = "rgba(0,0,0,.25)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r-3, 0, Math.PI*2);
+    ctx.stroke();
+
+    // Players
+    drawPlayer(p1); drawPlayer(p2);
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = Math.min(32, now - last); last = now;
+    if (paused) return;
+    if (freezePointFrames > 0) { freezePointFrames--; return; }
+    // Multiple small steps for stability if needed (not strictly using dt here; simple fixed step)
+    physics();
+    draw();
+  }
+
+  // Kickoff
+  updateHUD();
+  intro.classList.add("show");
+  resetRally("p1");
+  draw();
+  requestAnimationFrame(loop);
+
+  // Accessibility: space toggles pause on desktop
+  addEventListener("keydown", e => {
+    if (e.code === "Space") { paused = !paused; pauseBtn.textContent = paused ? "Resume" : "Pause"; }
+  });
+
+})();
+</script>
+</body>
+</html>
